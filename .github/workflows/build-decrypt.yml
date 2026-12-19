@@ -19,6 +19,17 @@ jobs:
     - name: Cleanup runner disk
       uses: rokibhasansagar/slimhub_actions@main
 
+    - name: Set Swap Space (before sync/build to avoid OOM)
+      uses: pierotofy/set-swap-space@master
+      with:
+        swap-size-gb: 12
+
+    - name: Show runner resources
+      run: |
+        df -h /
+        free -h
+        nproc
+
     - name: Prepare build environment
       run: |
         sudo apt update
@@ -49,8 +60,12 @@ jobs:
       run: |
         mkdir -p workspace
         cd workspace
-        repo init --depth=1 -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp -b twrp-14.1
-        repo sync -j$(nproc --all) --force-sync
+        repo init --depth=1 --no-clone-bundle -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp -b twrp-14.1
+        repo sync -c -j4 --force-sync --no-tags --no-clone-bundle
+        echo "::group::disk usage after sync"
+        df -h /
+        du -sh . .repo 2>/dev/null || true
+        echo "::endgroup::"
 
     - name: Clone our device tree into AOSP tree
       run: |
@@ -86,11 +101,6 @@ jobs:
         echo "patched vold files:"
         git -C system/vold status --short
       working-directory: workspace
-
-    - name: Set Swap Space
-      uses: pierotofy/set-swap-space@master
-      with:
-        swap-size-gb: 12
 
     - name: Build TWRP vendor_boot image
       run: |
