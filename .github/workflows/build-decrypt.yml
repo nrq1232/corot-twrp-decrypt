@@ -136,9 +136,9 @@ jobs:
           export ALLOW_MISSING_DEPENDENCIES=true
           lunch twrp_corot-ap2a-eng
           echo "::group::libtar compile check"
-          make libtar libtar_static -j2
+          make libtar libtar_static -j4
           echo "::endgroup::"
-          make vendorbootimage -j2
+          make vendorbootimage -j4
         } 2>&1 | tee /tmp/build.log
       working-directory: workspace
 
@@ -178,6 +178,10 @@ jobs:
             if [ -e "$ROOT/system/lib64/$lib" ]; then echo "ok $lib"; else echo "MISSING_LIB $lib"; fi
           done
         fi
+        echo "::endgroup::"
+        for f in system/lib64/android.system.keystore2-V4-ndk.so system/lib64/android.hardware.confirmationui-V1-ndk.so system/lib64/android.hardware.security.rkp-V3-ndk.so system/lib64/android.security.aaid_aidl-cpp.so; do
+          if [ -e "$ROOT/$f" ]; then ls -l "$ROOT/$f"; else echo "MISSING_LIB_RAMDISK: $f"; fi
+        done
         echo "::endgroup::"
         ls -l out/target/product/corot/vendor_boot.img
         stat -c '%s bytes' out/target/product/corot/vendor_boot.img
