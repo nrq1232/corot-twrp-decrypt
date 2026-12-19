@@ -100,6 +100,23 @@ BOARD_MKBOOTIMG_ARGS += --dtb_offset $(BOARD_DTB_OFFSET)
 BOARD_FLASH_BLOCK_SIZE := 262144
 BOARD_VENDOR_BOOTIMAGE_PARTITION_SIZE := 67108864
 
+# Hook run as the last shell command while staging the recovery ramdisk
+# (TARGET_RECOVERY_ROOT_OUT), before mkbootfs packs it.
+# - servicemanager's ELF interpreter is /system/bin/bootstrap/linker64, which
+#   the TWRP ramdisk does not ship; without it exec fails with ENOENT and AIDL
+#   binder never comes up (keystore2/keymint cannot register).
+# - Copy hwservicemanager and the keystore2/keymint support libraries that
+#   have no recovery Soong variant, using the copies built in this tree.
+BOARD_RECOVERY_IMAGE_PREPARE = \
+    mkdir -p $(TARGET_RECOVERY_ROOT_OUT)/system/bin/bootstrap && \
+    ln -sf /system/bin/linker64 $(TARGET_RECOVERY_ROOT_OUT)/system/bin/bootstrap/linker64 && \
+    cp -f $(TARGET_OUT_SYSTEM_EXT_EXECUTABLES)/hwservicemanager $(TARGET_RECOVERY_ROOT_OUT)/system/bin/hwservicemanager && \
+    cp -f $(TARGET_OUT_SHARED_LIBRARIES)/android.system.keystore2-V4-ndk.so $(TARGET_RECOVERY_ROOT_OUT)/system/lib64/ && \
+    cp -f $(TARGET_OUT_SHARED_LIBRARIES)/android.hardware.confirmationui-V1-ndk.so $(TARGET_RECOVERY_ROOT_OUT)/system/lib64/ && \
+    cp -f $(TARGET_OUT_SHARED_LIBRARIES)/android.hardware.security.rkp-V3-ndk.so $(TARGET_RECOVERY_ROOT_OUT)/system/lib64/ && \
+    cp -f $(TARGET_OUT_SHARED_LIBRARIES)/android.security.aaid_aidl-cpp.so $(TARGET_RECOVERY_ROOT_OUT)/system/lib64/ && \
+    cp -f $(TARGET_OUT_SHARED_LIBRARIES)/android.system.suspend-V1-ndk.so $(TARGET_RECOVERY_ROOT_OUT)/system/lib64/
+
 # Real super partition is sdc76 = 18874368 sectors = 9663676416 B (verified on
 # this device). The previous 9653190656 was 10 MiB short, which makes TWRP's
 # super/size reporting and any resize math wrong.
