@@ -1,0 +1,137 @@
+import /keymint.service.mitee.rc
+import /tee-supplicant.rc
+import /miteelog.rc
+import /xiaomi.haptic.hal.rc
+
+on init
+    setprop sys.usb.configfs 1
+    setprop sys.usb.controller "11201000.usb0"
+    setprop sys.usb.ffs.aio_compat 1
+    export LD_LIBRARY_PATH /system/lib64:/vendor/lib64:/vendor/lib64/hw
+    setprop crypto.ready 1
+
+on fs
+    install_keyring
+
+# We need vold early for metadata encryption.
+# tee-supplicant also needs /mnt/vendor/persist mounted before it starts: the path
+# is hardcoded in the binary, the stock fstab.mt6985 mounts persist there only under
+# 'on late-fs' (which recovery init never triggers), and tee-supplicant.rc is
+# imported above so its own 'on fs' (which starts tee-supplicant) runs before this
+# file's 'on fs'. Mounting in early-fs guarantees ordering.
+on early-fs
+    mkdir /mnt/vendor/persist 0755 system system
+    mount_all /system/etc/persist.fstab --early
+    restorecon_recursive /mnt/vendor/persist
+    mkdir /mnt/vendor/persist/data 0755 system system
+    mkdir /mnt/vendor/persist/fdsd 0755 system system
+    start vold
+
+# NOTE: there is deliberately no 'on late-fs' here. Recovery init never triggers
+# late-fs (see bootable/recovery/etc/init.rc: 'on late-init' fires early-fs, fs,
+# post-fs, post-fs-data, firmware_mounts_complete, early-boot, boot - no late-fs),
+# so a 'mount_all fstab.mt6985 --late' there could never run. It would also be
+# wrong on purpose: fs_mgr's MOUNT_MODE_LATE pass mounts ONLY entries flagged
+# 'latemount' (system/core/fs_mgr/fs_mgr.cpp:1454), and the only latemount entries
+# in fstab.mt6985 are the two /data lines (:67-68) - /data must stay unmounted in
+# recovery so TWRP can decrypt and mount it itself. Everything else in that fstab
+# is first_stage_mount or is mounted explicitly above.
+
+on post-fs
+    start boot-hal-1-2
+    
+    # Support A/B feature for EMMC and UFS boot region
+    # Wait for the UFS boot LUN the symlink below targets (/dev/block/sda), not
+    # for /dev/block/mmcblk0boot0 -- that path is created by the next line, so
+    # waiting on it always burned the full 2s timeout on every boot.
+    wait /dev/block/sda 2
+    symlink /dev/block/sda /dev/block/mmcblk0boot0
+    symlink /dev/block/sdb /dev/block/mmcblk0boot1
+    symlink /dev/block/mmcblk0boot0 /dev/block/platform/bootdevice/by-name/preloader_a
+    symlink /dev/block/mmcblk0boot1 /dev/block/platform/bootdevice/by-name/preloader_b
+
+    # Support A/B feature for combo emmc and ufs OTA update
+    symlink /dev/block/platform/bootdevice/by-name/preloader_a /dev/block/platform/bootdevice/by-name/preloader_emmc_a
+    symlink /dev/block/platform/bootdevice/by-name/preloader_b /dev/block/platform/bootdevice/by-name/preloader_emmc_b
+    symlink /dev/block/platform/bootdevice/by-name/preloader_a /dev/block/platform/bootdevice/by-name/preloader_ufs_a
+    symlink /dev/block/platform/bootdevice/by-name/preloader_b /dev/block/platform/bootdevice/by-name/preloader_ufs_b
+
+    # Support A/B feature for combo emmc and ufs OTA update
+    symlink /dev/block/platform/bootdevice/by-name/preloader_a /dev/block/by-name/preloader_emmc_a
+    symlink /dev/block/platform/bootdevice/by-name/preloader_b /dev/block/by-name/preloader_emmc_b
+    symlink /dev/block/platform/bootdevice/by-name/preloader_a /dev/block/by-name/preloader_ufs_a
+    symlink /dev/block/platform/bootdevice/by-name/preloader_b /dev/block/by-name/preloader_ufs_b
+
+    # to access F2FS sysfs on dm-<num> directly
+    symlink /sys/fs/mifs/${dev.mnt.dev.data} /dev/sys/fs/by-name/userdata
+    symlink /sys/fs/f2fs/${dev.mnt.dev.data} /dev/sys/fs/by-name/userdata
+
+    symlink /dev/block/platform/bootdevice /dev/block/bootdevice
+
+    exec u:r:update_engine:s0 root root -- /system/bin/mtk_plpath_utils
+    start mtk.plpath.utils.link
+
+service mtk.plpath.utils.link /system/bin/mtk_plpath_utils
+    class main
+    user root
+    group root system
+    disabled
+    oneshot
+    seclabel u:r:recovery:s0
+
+
+service vendor.gatekeeper-1-0 /vendor/bin/hw/android.hardware.gatekeeper@1.0-service
+    interface android.hardware.gatekeeper@1.0::IGatekeeper default
+    class hal
+    user root
+    group root
+    disabled
+    seclabel u:r:recovery:s0
+    
+ service overrideprops /system/bin/overrideprops.sh
+    user root
+    group root
+    disabled
+    oneshot
+    seclabel u:r:recovery:s0
+    
+ service mifs_hal /system/bin/mifs_hal.sh
+    user root
+    group root
+    disabled
+    oneshot
+    seclabel u:r:recovery:s0
+ 
+# TEE + keystore2 + Gatekeeper are started on demand by TWRP's
+# TWPartitionManager::Decrypt_Data() (it sets twrp.tee.start=1 after partition
+# setup and kernel-module loading, then waits for these services to be running)
+# before the first metadata decrypt attempt.  Starting them from 'on init' /
+# hwservicemanager.ready raced tee-supplicant and the persist mount, and the
+# gatekeeper service was never 'enable'd at all (disabled services ignore start).
+on property:twrp.tee.start=1
+    enable tee-supplicant
+    enable vendor.keymint-mitee
+    enable vendor.gatekeeper-1-0
+    start keystore2
+    start tee-supplicant
+    start vendor.keymint-mitee
+    start vendor.gatekeeper-1-0
+
+# TEE teardown once decryption is done. The earlier blocks on
+# ro.crypto.state=unsupported / =unencrypted and on crypto.ready=0 were removed:
+# nothing in this tree ever writes those values (TWRP's Set_Crypto_State writes
+# only ro.crypto.state=encrypted, and crypto.ready is only ever set to 1), so
+# they could never fire. twrp.decrypt.done is set by TWRP after a successful
+# decrypt and is the only teardown that actually happens.
+on property:twrp.decrypt.done=true
+    stop vendor.keymint-mitee
+    stop vendor.gatekeeper-1-0
+    stop tee-supplicant
+    stop miteelog
+
+on boot
+    start health-hal-2-1
+    start mifs_hal
+    start overrideprops
+    start vibratorfeature-hal-service
+    setprop sys.usb.config adb

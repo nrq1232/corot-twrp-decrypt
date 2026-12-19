@@ -1,0 +1,137 @@
+name: Build Corot Decrypt TWRP
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+    - name: Check Out device tree
+      uses: actions/checkout@v4
+      with:
+        path: device_tree
+
+    - name: Cleanup runner disk
+      uses: rokibhasansagar/slimhub_actions@main
+
+    - name: Prepare build environment
+      run: |
+        sudo apt update
+        sudo apt -y install gperf gcc-multilib g++-multilib libc6-dev lib32z1-dev \
+          libncurses5-dev libncurses5 libx11-dev tree libgl1-mesa-dev libxml2-utils \
+          xsltproc bc ccache lib32readline-dev liblz4-tool libxml2 lzop pngcrush \
+          schedtool squashfs-tools imagemagick libbz2-dev lzma qemu-user-static \
+          libstdc++-12-dev python3 zip unzip file
+        sudo apt -y install x11proto-core-dev libsdl1.2-dev ncftp || true
+
+    - name: Install OpenJDK 17
+      uses: actions/setup-java@v3
+      with:
+        distribution: 'zulu'
+        java-version: '17'
+
+    - name: Install repo
+      run: |
+        mkdir -p ~/bin
+        curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o ~/bin/repo
+        chmod a+x ~/bin/repo
+        sudo ln -sf ~/bin/repo /usr/bin/repo
+        git config --global user.name "TWRP CI"
+        git config --global user.email "twrp-ci@localhost"
+        git config --global --add safe.directory '*'
+
+    - name: Repo init and sync (twrp-14.1)
+      run: |
+        mkdir -p workspace
+        cd workspace
+        repo init --depth=1 -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp -b twrp-14.1
+        repo sync -j$(nproc --all) --force-sync
+
+    - name: Clone our device tree into AOSP tree
+      run: |
+        git clone --depth=1 "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" \
+          -b "${{ github.ref_name }}" ./device/xiaomi/corot
+        git -C device/xiaomi/corot log -1 --oneline
+      working-directory: workspace
+
+    - name: Apply recovery / vold / build patches
+      run: |
+        DT="$(pwd)/device/xiaomi/corot"
+        for PATCH in "$DT"/twrp-patches/*.patch; do
+          echo "::group::bootable/recovery <- $(basename "$PATCH")"
+          git -C bootable/recovery apply --verbose "$PATCH"
+          echo "::endgroup::"
+        done
+        for PATCH in "$DT"/vold-patches/*.patch; do
+          echo "::group::system/vold <- $(basename "$PATCH")"
+          git -C system/vold apply --verbose "$PATCH"
+          echo "::endgroup::"
+        done
+        for PATCH in "$DT"/build-patches/*.patch; do
+          echo "::group::build/make <- $(basename "$PATCH")"
+          if git -C build/make apply --check "$PATCH"; then
+            git -C build/make apply --verbose "$PATCH"
+          else
+            echo "already applied or not applicable on this manifest; continuing"
+          fi
+          echo "::endgroup::"
+        done
+        echo "patched recovery files:"
+        git -C bootable/recovery status --short
+        echo "patched vold files:"
+        git -C system/vold status --short
+      working-directory: workspace
+
+    - name: Set Swap Space
+      uses: pierotofy/set-swap-space@master
+      with:
+        swap-size-gb: 12
+
+    - name: Build TWRP vendor_boot image
+      run: |
+        source build/envsetup.sh
+        export ALLOW_MISSING_DEPENDENCIES=true
+        lunch twrp_corot-ap2a-eng
+        echo "::group::libtar compile check"
+        make libtar libtar_static -j$(nproc --all)
+        echo "::endgroup::"
+        make vendorbootimage -j$(nproc --all)
+      working-directory: workspace
+
+    - name: Verify decrypt components and image size
+      run: |
+        ROOT=out/target/product/corot/recovery/root
+        echo "::group::critical decrypt binaries"
+        for f in system/bin/keystore2 system/bin/keystore_auth system/bin/hwservicemanager \
+                 system/bin/vold_prepare_subdirs vendor/bin/hw/android.hardware.security.keymint@2.0-service.mitee \
+                 vendor/bin/hw/android.hardware.gatekeeper@1.0-service vendor/bin/tee-supplicant; do
+          if [ -e "$ROOT/$f" ]; then ls -l "$ROOT/$f"; else echo "MISSING: $f"; fi
+        done
+        echo "::endgroup::"
+        echo "::group::keystore2 shared library dependencies present?"
+        if [ -x "$ROOT/system/bin/keystore2" ]; then
+          readelf -d "$ROOT/system/bin/keystore2" | grep NEEDED | awk '{print $NF}' | tr -d '[]' | while read lib; do
+            if [ -e "$ROOT/system/lib64/$lib" ]; then echo "ok $lib"; else echo "MISSING_LIB $lib"; fi
+          done
+        fi
+        echo "::endgroup::"
+        ls -l out/target/product/corot/vendor_boot.img
+        stat -c '%s bytes' out/target/product/corot/vendor_boot.img
+      working-directory: workspace
+
+    - name: Upload vendor_boot.img to Release
+      uses: softprops/action-gh-release@v2
+      with:
+        files: workspace/out/target/product/corot/vendor_boot.img
+        name: corot-decrypt-${{ github.run_id }}
+        tag_name: build-${{ github.run_id }}
+        body: |
+          Corot (Redmi K60 Ultra) TWRP 14.1 with metadata encryption + FBE decryption support.
+          Workflow run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
