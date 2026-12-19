@@ -99,6 +99,11 @@ jobs:
         git -C system/vold status --short
       working-directory: workspace
 
+    - name: Set Swap Space (before build)
+      uses: pierotofy/set-swap-space@master
+      with:
+        swap-size-gb: 8
+
     - name: Build TWRP vendor_boot image
       shell: bash
       run: |
