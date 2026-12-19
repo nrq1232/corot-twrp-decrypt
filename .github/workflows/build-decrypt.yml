@@ -99,15 +99,36 @@ jobs:
         git -C system/vold status --short
       working-directory: workspace
 
-    - name: Set Swap Space (before build)
-      uses: pierotofy/set-swap-space@master
-      with:
-        swap-size-gb: 8
+    - name: Set up zram swap (before build)
+      shell: bash
+      run: |
+        sudo swapoff -a || true
+        sudo rm -f /swapfile /mnt/swapfile || true
+        if ! sudo modprobe zram 2>/dev/null; then
+          sudo apt-get install -y -q "linux-modules-extra-$(uname -r)" >/dev/null || true
+          sudo modprobe zram
+        fi
+        dev="$(sudo zramctl --find --size 24G --algorithm zstd 2>/dev/null || sudo zramctl --find --size 24G --algorithm lz4)"
+        echo "zram device: $dev"
+        sudo mkswap "$dev"
+        sudo swapon --priority 100 "$dev"
+        sudo sysctl -q vm.swappiness=180 vm.page-cluster=0 || true
+        free -h
+        swapon --show
+        df -h /
 
     - name: Build TWRP vendor_boot image
       shell: bash
       run: |
         set -o pipefail
+        # Make the build (not the runner agent) the preferred OOM victim so logs survive.
+        echo 1000 > /proc/self/oom_score_adj || true
+        ( while true; do
+            sleep 120
+            echo "[monitor] $(date -u +%H:%M:%S) $(free -m | awk '/^Mem/{printf "mem_used=%sM mem_avail=%sM", $3, $7} /^Swap/{printf " swap_used=%sM swap_total=%sM", $3, $2}') disk_avail=$(df -h / | awk 'NR==2{print $4}')"
+          done ) &
+        MON=$!
+        trap 'kill $MON 2>/dev/null || true' EXIT
         df -h /
         free -h
         {
@@ -115,9 +136,9 @@ jobs:
           export ALLOW_MISSING_DEPENDENCIES=true
           lunch twrp_corot-ap2a-eng
           echo "::group::libtar compile check"
-          make libtar libtar_static -j4
+          make libtar libtar_static -j2
           echo "::endgroup::"
-          make vendorbootimage -j4
+          make vendorbootimage -j2
         } 2>&1 | tee /tmp/build.log
       working-directory: workspace
 
