@@ -19,13 +19,10 @@ jobs:
     - name: Cleanup runner disk
       uses: rokibhasansagar/slimhub_actions@main
 
-    - name: Set Swap Space (before sync/build to avoid OOM)
-      uses: pierotofy/set-swap-space@master
-      with:
-        swap-size-gb: 12
-
-    - name: Show runner resources
+    - name: Extra disk cleanup and show runner resources
       run: |
+        sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/hostedtoolcache           /usr/local/share/powershell /opt/microsoft /usr/share/swift           /usr/local/share/chromium /usr/lib/jvm 2>/dev/null || true
+        sudo apt-get clean
         df -h /
         free -h
         nproc
@@ -104,6 +101,8 @@ jobs:
 
     - name: Build TWRP vendor_boot image
       run: |
+        df -h /
+        free -h
         source build/envsetup.sh
         export ALLOW_MISSING_DEPENDENCIES=true
         lunch twrp_corot-ap2a-eng
