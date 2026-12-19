@@ -100,17 +100,41 @@ jobs:
       working-directory: workspace
 
     - name: Build TWRP vendor_boot image
+      shell: bash
       run: |
+        set -o pipefail
         df -h /
         free -h
-        source build/envsetup.sh
-        export ALLOW_MISSING_DEPENDENCIES=true
-        lunch twrp_corot-ap2a-eng
-        echo "::group::libtar compile check"
-        make libtar libtar_static -j$(nproc --all)
-        echo "::endgroup::"
-        make vendorbootimage -j$(nproc --all)
+        {
+          source build/envsetup.sh
+          export ALLOW_MISSING_DEPENDENCIES=true
+          lunch twrp_corot-ap2a-eng
+          echo "::group::libtar compile check"
+          make libtar libtar_static -j4
+          echo "::endgroup::"
+          make vendorbootimage -j4
+        } 2>&1 | tee /tmp/build.log
       working-directory: workspace
+
+    - name: Show build failure log
+      if: failure()
+      shell: bash
+      run: |
+        echo "::group::tail of /tmp/build.log"
+        tail -n 250 /tmp/build.log 2>/dev/null || true
+        echo "::endgroup::"
+        df -h / || true
+        free -h || true
+      working-directory: workspace
+
+    - name: Upload build log on failure
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: build-log-failure
+        path: /tmp/build.log
+        retention-days: 1
+        if-no-files-found: ignore
 
     - name: Verify decrypt components and image size
       run: |
